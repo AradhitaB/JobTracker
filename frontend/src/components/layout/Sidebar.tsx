@@ -4,6 +4,7 @@ const nav = [
   { label: "Dashboard",  to: "/",         icon: "📊" },
   { label: "Jobs",       to: "/jobs",      icon: "💼" },
   { label: "Contacts",   to: "/contacts",  icon: "👥" },
+  { label: "Companies",  to: "/companies", icon: "🏢" },
   { label: "Email",      to: "/email",     icon: "📧" },
   { label: "Import",     to: "/import",    icon: "📂" },
   { label: "Settings",   to: "/settings",  icon: "⚙️" },

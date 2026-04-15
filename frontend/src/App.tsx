@@ -4,6 +4,7 @@ import { AppShell } from "./components/layout/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { JobsPage } from "./pages/JobsPage";
 import { ContactsPage } from "./pages/ContactsPage";
+import { CompaniesPage } from "./pages/CompaniesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ImportPage } from "./pages/ImportPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -26,6 +27,7 @@ export default function App() {
             <Route path="/" element={<DashboardPage />} />
             <Route path="/jobs" element={<JobsPage />} />
             <Route path="/contacts" element={<ContactsPage />} />
+            <Route path="/companies" element={<CompaniesPage />} />
             <Route
               path="/email"
               element={
