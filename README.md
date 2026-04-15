@@ -1,0 +1,1 @@
+This job tracker is meant to scrape the user's email for job application related emails to self-populate tracking tables.
