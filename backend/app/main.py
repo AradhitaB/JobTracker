@@ -34,7 +34,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    # Ensure single admin user exists
     async with AsyncSessionLocal() as db:
         await ensure_admin_user(db)
 

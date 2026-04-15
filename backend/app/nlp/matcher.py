@@ -64,7 +64,6 @@ def match(
     if not results:
         return []
 
-    # (matched_string, score, index)
     candidates = [(existing_jobs[idx], raw_score / 100.0) for _, raw_score, idx in results]
 
     # ── Stage 2: semantic rerank ──────────────────────────────────────────────

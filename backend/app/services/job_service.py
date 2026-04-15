@@ -81,7 +81,6 @@ async def create_job(
         job.embedding = embed_job(job, encoder)
     db.add(job)
     await db.flush()
-    # Record creation event
     _add_event(db, job.id, "phase_change", None, job.phase, "Job created")
     await db.commit()
     await db.refresh(job)

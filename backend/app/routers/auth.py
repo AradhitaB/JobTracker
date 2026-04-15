@@ -27,10 +27,6 @@ async def login(body: LoginRequest, response: Response, db: DBSession) -> TokenR
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(response: Response, refresh_token: str | None = None) -> TokenResponse:
     """Exchange a refresh token (from HttpOnly cookie) for a new access token."""
-    from fastapi import Cookie, Request
-    # The cookie is named "refresh_token"; handled via dependency below but
-    # for simplicity we read it from the cookie directly in the route.
-    # This endpoint is called by the frontend axios interceptor automatically.
     from app.core.security import create_access_token, decode_token
 
     if refresh_token is None:
@@ -39,7 +35,7 @@ async def refresh(response: Response, refresh_token: str | None = None) -> Token
 
     subject = decode_token(refresh_token, expected_type="refresh")
     new_access = create_access_token(subject)
-    new_refresh = create_access_token(subject)  # rotate refresh
+    new_refresh = create_access_token(subject)
     response.set_cookie(
         key="refresh_token",
         value=new_refresh,
