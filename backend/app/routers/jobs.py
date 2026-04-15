@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import CurrentUser, DBSession, NLPDep
 from app.schemas.job import (
@@ -42,6 +42,26 @@ async def create_job(body: JobCreate, current_user: CurrentUser, db: DBSession, 
     encoder = nlp.encoder if nlp else None
     job = await job_service.create_job(body, current_user, db, encoder=encoder)
     return JobResponse.model_validate(job)
+
+
+@router.post("/reembed", status_code=200)
+async def reembed_jobs(
+    current_user: CurrentUser,
+    db: DBSession,
+    nlp: NLPDep,
+    force: bool = Query(default=False, description="Recompute even for jobs that already have embeddings"),
+) -> dict[str, int]:
+    """Backfill embeddings for jobs that are missing them.
+
+    Set ``force=true`` to recompute all embeddings regardless.
+    Returns ``{"reembedded": N, "skipped": M}``.
+    """
+    if nlp is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="NLP models are not loaded — cannot compute embeddings",
+        )
+    return await job_service.reembed_jobs(current_user, db, nlp.encoder, force=force)
 
 
 @router.get("/{job_id}", response_model=JobResponse)

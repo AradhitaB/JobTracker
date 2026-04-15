@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from dataclasses import dataclass
 
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.job import ApplicationEvent, Job
@@ -135,6 +136,47 @@ async def get_job_events(job_id: str, user_email: str, db: AsyncSession) -> list
         .order_by(ApplicationEvent.occurred_at.asc())
     )
     return list(result.scalars().all())
+
+
+async def reembed_jobs(
+    user_email: str,
+    db: AsyncSession,
+    encoder: object,
+    *,
+    force: bool = False,
+) -> dict[str, int]:
+    """Recompute embeddings for jobs that are missing them (or all jobs if *force*).
+
+    Returns ``{"reembedded": N, "skipped": M}`` where *skipped* is the number
+    of jobs that already had embeddings and were not reprocessed.
+    """
+    from app.nlp.embedder import embed_job
+
+    user_id = await _get_user_id(user_email, db)
+    q = (
+        select(Job)
+        .where(Job.user_id == user_id)
+        .options(selectinload(Job.company))
+    )
+    if not force:
+        q = q.where(Job.embedding.is_(None))
+
+    result = await db.execute(q)
+    jobs = list(result.scalars().all())
+
+    reembedded = 0
+    skipped = 0
+    for job in jobs:
+        if not force and job.embedding is not None:
+            skipped += 1
+            continue
+        job.embedding = embed_job(job, encoder)
+        reembedded += 1
+
+    if reembedded:
+        await db.commit()
+
+    return {"reembedded": reembedded, "skipped": skipped}
 
 
 def _add_event(

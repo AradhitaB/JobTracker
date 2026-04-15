@@ -13,10 +13,10 @@ from typing import Any
 # ── Regex patterns ───────────────────────────────────────────────────────────
 
 _COMP_RANGE_RE = re.compile(
-    r"\$?\s*(\d[\d,.]*)\s*[Kk]?\s*[-–—to]+\s*\$?\s*(\d[\d,.]*)\s*[Kk]?",
+    r"\$?\s*(\d[\d,.]*[Kk]?)\s*[-–—to]+\s*\$?\s*(\d[\d,.]*[Kk]?)",
     re.IGNORECASE,
 )
-_COMP_SINGLE_RE = re.compile(r"\$\s*(\d[\d,.]*)\s*[Kk]?")
+_COMP_SINGLE_RE = re.compile(r"\$\s*(\d[\d,.]*[Kk]?)")
 _LEVEL_KEYWORDS = re.compile(
     r"\b(intern|junior|mid[\s-]?level|senior|staff|principal|lead|director|vp|"
     r"l[1-9]|ic[1-9]|e[1-9])\b",

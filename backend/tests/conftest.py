@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
+
+# Resolve the repo root (backend/tests/../../ = project root) so that the JWT
+# key paths work regardless of which directory pytest is invoked from.
+_REPO_ROOT = Path(__file__).parent.parent.parent
 
 # Must be set before any app module is imported so that Settings() picks them up.
 os.environ.setdefault("ADMIN_EMAIL", "admin@example.com")
 os.environ.setdefault("ADMIN_PASSWORD", "TestPass123!")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-testing-only-xxxxxxxxxxxxxx")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./test_jobtracker.db")
+os.environ.setdefault("JWT_PRIVATE_KEY_PATH", str(_REPO_ROOT / "keys" / "private.pem"))
+os.environ.setdefault("JWT_PUBLIC_KEY_PATH", str(_REPO_ROOT / "keys" / "public.pem"))
 
 import pytest
 from httpx import ASGITransport, AsyncClient
