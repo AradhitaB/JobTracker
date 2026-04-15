@@ -1,0 +1,20 @@
+version: "3.9"
+
+# Optional: use this to run a local PostgreSQL instance instead of SQLite.
+# Set DATABASE_URL=postgresql+asyncpg://jobtracker:jobtracker@localhost:5432/jobtracker in .env
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jobtracker
+      POSTGRES_PASSWORD: jobtracker
+      POSTGRES_DB: jobtracker
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
