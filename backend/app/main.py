@@ -17,7 +17,7 @@ from app.config import settings
 from app.core.database import AsyncSessionLocal, engine
 from app.models import Base
 from app.nlp.loader import load_models
-from app.routers import auth, companies, contacts, crawl, email_accounts, imports, jobs, match, scraper
+from app.routers import auth, companies, contacts, crawl, email_accounts, h1b, imports, jobs, match, scraper
 from app.services.auth_service import ensure_admin_user
 
 log = structlog.get_logger()
@@ -101,6 +101,7 @@ def create_app() -> FastAPI:
     app.include_router(match.router, prefix=prefix)
     app.include_router(email_accounts.router, prefix=prefix)
     app.include_router(crawl.router, prefix=prefix)
+    app.include_router(h1b.router, prefix=prefix)
 
     @app.get("/api/health")
     async def health() -> dict:

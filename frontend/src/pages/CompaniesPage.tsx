@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Company, CompanyCreate } from "../types/api";
 import { companiesApi } from "../api/companies";
+import { h1bApi } from "../api/h1b";
 import { useUIStore } from "../store/uiStore";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
@@ -65,9 +66,23 @@ function CompanyForm({
 export function CompaniesPage() {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Company | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
   const qc = useQueryClient();
   const { addToast } = useUIStore();
+
+  const handleRefreshH1B = async (company: Company) => {
+    setRefreshingId(company.id);
+    try {
+      await h1bApi.refresh(company.id);
+      qc.invalidateQueries({ queryKey: ["companies"] });
+      addToast(`H1B data refreshed for ${company.name}`, "success");
+    } catch {
+      addToast(`Failed to refresh H1B for ${company.name}`, "error");
+    } finally {
+      setRefreshingId(null);
+    }
+  };
 
   const { data: companies = [], isLoading } = useQuery({
     queryKey: ["companies"],
@@ -111,7 +126,7 @@ export function CompaniesPage() {
         <table className="min-w-full divide-y divide-gray-200 text-sm">
           <thead className="bg-gray-50">
             <tr>
-              {["Name", "Industry", "Website", "H1B", ""].map((h) => (
+              {["Name", "Industry", "Website", "H1B Status", "Petitions", "Approval Rate", ""].map((h) => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
                   {h}
                 </th>
@@ -120,9 +135,9 @@ export function CompaniesPage() {
           </thead>
           <tbody className="divide-y divide-gray-100">
             {isLoading ? (
-              <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>
+              <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>
             ) : companies.length === 0 ? (
-              <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-400">No companies yet.</td></tr>
+              <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">No companies yet.</td></tr>
             ) : companies.map((c) => (
               <tr key={c.id} className="hover:bg-gray-50">
                 <td className="px-4 py-3 font-medium text-gray-900">{c.name}</td>
@@ -145,7 +160,21 @@ export function CompaniesPage() {
                     </span>
                   ) : "—"}
                 </td>
+                <td className="px-4 py-3 text-gray-500 text-right tabular-nums">
+                  {c.h1b_count != null ? c.h1b_count.toLocaleString() : "—"}
+                </td>
+                <td className="px-4 py-3 text-gray-500">
+                  {c.h1b_approval_rate ?? "—"}
+                </td>
                 <td className="px-4 py-3 flex gap-2 justify-end">
+                  <Button
+                    size="sm" variant="ghost"
+                    loading={refreshingId === c.id}
+                    onClick={() => handleRefreshH1B(c)}
+                    title="Refresh H1B data"
+                  >
+                    H1B
+                  </Button>
                   <Button
                     size="sm" variant="ghost"
                     onClick={() => { setEditing(c); setShowModal(true); }}

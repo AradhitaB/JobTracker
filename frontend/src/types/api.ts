@@ -143,3 +143,13 @@ export interface ContactCreate {
   last_contact_date?: string | null;
   notes?: string | null;
 }
+
+export interface H1BResponse {
+  company_id: string;
+  company_name: string;
+  h1b_status: string | null;
+  h1b_count: number | null;
+  h1b_approval_rate: string | null;
+  h1b_last_scraped: string | null;
+  source: string; // "myvisajobs" | "h1bgrader" | "cache" | "error"
+}
