@@ -1,0 +1,77 @@
+version: "3.9"
+
+# ── Full-stack JobTracker ──────────────────────────────────────────────────────
+#
+# Quick start (SQLite, no external DB needed):
+#
+#   cp .env.example .env        # fill in ADMIN_PASSWORD, ADMIN_EMAIL, SECRET_KEY
+#   docker compose up --build
+#   open http://localhost
+#
+# To use PostgreSQL instead of SQLite, start with the "postgres" profile:
+#
+#   DATABASE_URL=postgresql+asyncpg://jobtracker:jobtracker@postgres:5432/jobtracker \
+#   docker compose --profile postgres up --build
+#
+
+services:
+  # ── Backend (FastAPI) ────────────────────────────────────────────────────────
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # SQLite stored in the named volume; override with DATABASE_URL to use postgres
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////data/jobtracker.db}
+      JWT_PRIVATE_KEY_PATH: /app/keys/private.pem
+      JWT_PUBLIC_KEY_PATH: /app/keys/public.pem
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,http://localhost:80}
+      DEBUG: "false"
+    volumes:
+      - keys:/app/keys      # RSA keypair — auto-generated on first boot
+      - sqlite:/data        # SQLite database (unused when DATABASE_URL points to postgres)
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false   # only wait for postgres when the profile is active
+    ports:
+      - "8000:8000"         # expose directly for local API testing / dev tools
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ── Frontend (React → nginx) ──────────────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+  # ── PostgreSQL (optional — use with --profile postgres) ───────────────────────
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jobtracker
+      POSTGRES_PASSWORD: jobtracker
+      POSTGRES_DB: jobtracker
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobtracker -d jobtracker"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  keys:
+  sqlite:
+  postgres_data:
