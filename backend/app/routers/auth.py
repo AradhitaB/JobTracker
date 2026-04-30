@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Cookie, Response
 
 from app.dependencies import CurrentUser, DBSession
 from app.schemas.auth import LoginRequest, MeResponse, TokenResponse
@@ -25,9 +27,12 @@ async def login(body: LoginRequest, response: Response, db: DBSession) -> TokenR
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh(response: Response, refresh_token: str | None = None) -> TokenResponse:
+async def refresh(
+    response: Response,
+    refresh_token: Annotated[str | None, Cookie()] = None,
+) -> TokenResponse:
     """Exchange a refresh token (from HttpOnly cookie) for a new access token."""
-    from app.core.security import create_access_token, decode_token
+    from app.core.security import create_access_token, create_refresh_token, decode_token
 
     if refresh_token is None:
         from app.core.exceptions import CredentialsError
@@ -35,7 +40,7 @@ async def refresh(response: Response, refresh_token: str | None = None) -> Token
 
     subject = decode_token(refresh_token, expected_type="refresh")
     new_access = create_access_token(subject)
-    new_refresh = create_access_token(subject)
+    new_refresh = create_refresh_token(subject)
     response.set_cookie(
         key="refresh_token",
         value=new_refresh,
