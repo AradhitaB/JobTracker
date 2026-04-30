@@ -3,7 +3,9 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
+from app.core.exceptions import NotFoundError
 from app.dependencies import CurrentUser, DBSession, NLPDep
 from app.models.email_account import EmailCrawlLog
 from app.models.user import User
@@ -40,8 +42,21 @@ async def list_logs(current_user: CurrentUser, db: DBSession) -> list[CrawlLogRe
 
 
 @router.get("/{log_id}/progress")
-async def crawl_progress(log_id: str, _: CurrentUser) -> StreamingResponse:
+async def crawl_progress(
+    log_id: str,
+    current_user: CurrentUser,
+    db: DBSession,
+) -> StreamingResponse:
     """Server-Sent Events stream for real-time crawl progress."""
+    uid = (await db.execute(select(User.id).where(User.email == current_user))).scalar_one()
+    log = (await db.execute(
+        select(EmailCrawlLog)
+        .options(selectinload(EmailCrawlLog.account))
+        .where(EmailCrawlLog.id == log_id)
+    )).scalar_one_or_none()
+    if log is None or log.account is None or log.account.user_id != uid:
+        raise NotFoundError("EmailCrawlLog")
+
     return StreamingResponse(
         crawl_service.progress_stream(log_id),
         media_type="text/event-stream",

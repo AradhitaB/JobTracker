@@ -15,9 +15,11 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from types import SimpleNamespace
 from typing import AsyncIterator
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.database import AsyncSessionLocal
@@ -30,8 +32,8 @@ log = logging.getLogger(__name__)
 # ── In-memory progress store ──────────────────────────────────────────────────
 # log_id → list of already-emitted events (for late-joiners)
 _history: dict[str, list[str]] = {}
-# log_id → asyncio.Queue (for live SSE streams)
-_queues: dict[str, asyncio.Queue[str | None]] = {}
+# log_id → list of active queues (one per connected SSE client)
+_queues: dict[str, list[asyncio.Queue[str | None]]] = {}
 
 _DONE_SENTINEL = None   # put into queue to signal stream end
 
@@ -39,14 +41,12 @@ _DONE_SENTINEL = None   # put into queue to signal stream end
 def _emit(log_id: str, event: dict) -> None:
     payload = f"data: {json.dumps(event)}\n\n"
     _history.setdefault(log_id, []).append(payload)
-    q = _queues.get(log_id)
-    if q is not None:
+    for q in _queues.get(log_id, []):
         q.put_nowait(payload)
 
 
 def _close_stream(log_id: str) -> None:
-    q = _queues.get(log_id)
-    if q is not None:
+    for q in _queues.get(log_id, []):
         q.put_nowait(_DONE_SENTINEL)
 
 
@@ -59,19 +59,26 @@ async def progress_stream(log_id: str) -> AsyncIterator[str]:
         yield payload
 
     q: asyncio.Queue[str | None] = asyncio.Queue()
-    _queues[log_id] = q
+    _queues.setdefault(log_id, []).append(q)
 
     try:
         while True:
-            item = await asyncio.wait_for(q.get(), timeout=30)
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=30)
+            except asyncio.TimeoutError:
+                yield ": heartbeat\n\n"
+                continue
             if item is _DONE_SENTINEL:
                 break
             yield item
-    except asyncio.TimeoutError:
-        # Heartbeat to keep the connection alive
-        yield ": heartbeat\n\n"
     finally:
-        _queues.pop(log_id, None)
+        bucket = _queues.get(log_id, [])
+        try:
+            bucket.remove(q)
+        except ValueError:
+            pass
+        if not bucket:
+            _queues.pop(log_id, None)
 
 
 # ── Public: create log record and kick off background task ────────────────────
@@ -82,7 +89,7 @@ async def trigger_crawl(
     db_session,                 # AsyncSession — used only for log creation
     nlp_models,                 # NLPModels | None
 ) -> EmailCrawlLog:
-    from app.models.email_account import EmailCrawlLog
+    from app.core.exceptions import NotFoundError, UnprocessableError
 
     # Verify account belongs to user
     uid_result = await db_session.execute(select(User.id).where(User.email == user_email))
@@ -93,8 +100,19 @@ async def trigger_crawl(
     )
     account = acc_result.scalar_one_or_none()
     if account is None:
-        from app.core.exceptions import NotFoundError
         raise NotFoundError("EmailAccount")
+
+    # Guard: reject if a crawl is already running for this account
+    running = (await db_session.execute(
+        select(EmailCrawlLog)
+        .where(
+            EmailCrawlLog.email_account_id == account_id,
+            EmailCrawlLog.status == "running",
+        )
+        .limit(1)
+    )).scalar_one_or_none()
+    if running is not None:
+        raise UnprocessableError("A crawl is already in progress for this account")
 
     crawl_log = EmailCrawlLog(
         email_account_id=account_id,
@@ -135,35 +153,47 @@ async def _run_crawl(
             )).scalar_one()
 
             since = account.last_crawl_at or (
-                datetime.now(UTC).replace(tzinfo=UTC)
-                - __import__("datetime").timedelta(days=account.initial_lookback_days)
+                datetime.now(UTC) - __import__("datetime").timedelta(days=account.initial_lookback_days)
             )
 
-            # Fetch existing jobs for matching
+            # Load existing jobs for fuzzy/semantic matching
             jobs_result = await db.execute(
                 select(Job)
                 .where(Job.user_id == user_id)
                 .options(selectinload(Job.company))
             )
-            existing_jobs = list(jobs_result.scalars().all())
+            existing_jobs: list = list(jobs_result.scalars().all())
 
-            # Run IMAP fetch in thread pool (synchronous imaplib)
-            import asyncio as _asyncio
-            from app.services.email_service import fetch_emails_since
+        # Run IMAP fetch in thread pool (synchronous imaplib)
+        from app.services.email_service import fetch_emails_since
 
-            loop = _asyncio.get_event_loop()
-            emails_iter = await loop.run_in_executor(
-                None,
-                lambda: list(fetch_emails_since(account, since))
-            )
+        loop = asyncio.get_event_loop()
+        emails_iter = await loop.run_in_executor(
+            None,
+            lambda: list(fetch_emails_since(account, since))
+        )
 
-        for uid, subject, body, date_str in emails_iter:
+        # Persist refreshed OAuth token if it changed during the IMAP fetch
+        if account.auth_type == "oauth2" and account.oauth_access_token_enc:
+            async with AsyncSessionLocal() as db:
+                await db.execute(
+                    update(EmailAccount)
+                    .where(EmailAccount.id == account_id)
+                    .values(
+                        oauth_access_token_enc=account.oauth_access_token_enc,
+                        oauth_token_expiry=account.oauth_token_expiry,
+                    )
+                )
+                await db.commit()
+
+        for uid, subject, body, date_str, message_id in emails_iter:
             try:
-                created, updated = await _process_email(
+                created, updated, new_job = await _process_email(
                     uid=uid,
                     subject=subject,
                     body=body,
                     date_str=date_str,
+                    message_id=message_id,
                     account_id=account_id,
                     user_id=user_id,
                     existing_jobs=existing_jobs,
@@ -171,6 +201,9 @@ async def _run_crawl(
                 )
                 jobs_created += created
                 jobs_updated += updated
+                # Keep the matching pool current within this crawl run
+                if new_job is not None:
+                    existing_jobs.append(new_job)
             except Exception as exc:
                 log.warning(f"Skipped email uid={uid}: {exc}")
 
@@ -186,10 +219,10 @@ async def _run_crawl(
 
         # Update last_crawl_at and log
         async with AsyncSessionLocal() as db:
-            account = (await db.execute(
+            account_row = (await db.execute(
                 select(EmailAccount).where(EmailAccount.id == account_id)
             )).scalar_one()
-            account.last_crawl_at = datetime.now(UTC)
+            account_row.last_crawl_at = datetime.now(UTC)
 
             crawl_log = (await db.execute(
                 select(EmailCrawlLog).where(EmailCrawlLog.id == log_id)
@@ -224,57 +257,86 @@ async def _run_crawl(
         _close_stream(log_id)
 
 
+def _parse_email_date(date_str: str) -> datetime.date | None:  # type: ignore[name-defined]
+    """Parse an RFC 2822 email date string into a date, or None on failure."""
+    try:
+        return parsedate_to_datetime(date_str).date()
+    except Exception:
+        return None
+
+
 async def _process_email(
     uid: str,
     subject: str,
     body: str,
     date_str: str,
+    message_id: str,
     account_id: str,
     user_id: str,
-    existing_jobs: list[Job],
+    existing_jobs: list,
     nlp_models,
-) -> tuple[int, int]:
-    """Parse one email and create/update a Job. Returns (created, updated)."""
+) -> tuple[int, int, object | None]:
+    """Parse one email and create/update a Job.
+
+    Returns (created, updated, new_job_or_None).
+    new_job_or_None is a lightweight namespace with the fields needed for
+    subsequent NLP matching within the same crawl run.
+    """
     from app.email_parsers.classifier import classify, EMAIL_TYPE_TO_PHASE
     from app.email_parsers.job_extractor import extract
     from app.nlp.matcher import match as nlp_match
     from app.nlp.embedder import encode, make_job_text
+    from datetime import date as date_type
 
     email_type = classify(subject, body)
     if email_type == "other":
-        return 0, 0
+        return 0, 0, None
 
     nlp = nlp_models.nlp if nlp_models else None
     encoder = nlp_models.encoder if nlp_models else None
 
     fields = extract(subject, body, nlp)
     phase = EMAIL_TYPE_TO_PHASE[email_type]
+    email_date = _parse_email_date(date_str)
 
     # Need at least a role or company to do anything useful
     if not fields.role and not fields.company_name:
-        return 0, 0
+        return 0, 0, None
 
     role = fields.role or "Unknown Role"
 
-    # Match against existing jobs
-    candidates = nlp_match(
-        query_role=role,
-        query_company=fields.company_name,
-        query_location=fields.location,
-        query_description=body[:500],
-        existing_jobs=existing_jobs,
-        encoder=encoder,
-        top_k=1,
-    )
-
     async with AsyncSessionLocal() as db:
+        # ── Deduplication: skip emails already processed ──────────────────────
+        if message_id:
+            existing = (await db.execute(
+                select(Job).where(
+                    Job.user_id == user_id,
+                    Job.source_message_id == message_id,
+                )
+            )).scalar_one_or_none()
+            if existing is not None:
+                return 0, 0, None
+
+        # ── Match against existing jobs ───────────────────────────────────────
+        candidates = nlp_match(
+            query_role=role,
+            query_company=fields.company_name,
+            query_location=fields.location,
+            query_description=body[:500],
+            existing_jobs=existing_jobs,
+            encoder=encoder,
+            top_k=1,
+        )
+
         if candidates and candidates[0].final_score >= 0.55:
-            # Update existing job
+            # Update existing job's phase (only advance, never retreat in pipeline order)
             best = candidates[0]
             job_result = await db.execute(select(Job).where(Job.id == best.job_id))
             job = job_result.scalar_one_or_none()
             if job:
                 job.phase = phase
+                if email_date:
+                    job.phase_date = email_date
                 if fields.location and not job.location:
                     job.location = fields.location
                 if fields.comp_min and not job.comp_min:
@@ -285,7 +347,8 @@ async def _process_email(
                     text = make_job_text(job.role, fields.company_name, job.location, job.job_description)
                     job.embedding = encode(text, encoder)
                 await db.commit()
-                return 0, 1
+            return 0, 1, None
+
         else:
             # Create new job
             job = Job(
@@ -298,12 +361,19 @@ async def _process_email(
                 sponsorship_status=fields.sponsorship_status,
                 phase=phase,
                 source="email",
+                source_message_id=message_id or None,
+                phase_date=email_date,
+                application_date=email_date if email_type == "application_confirm" else None,
             )
             if encoder:
                 text = make_job_text(role, fields.company_name, fields.location, None)
                 job.embedding = encode(text, encoder)
             db.add(job)
             await db.commit()
-            return 1, 0
+            await db.refresh(job)
 
-    return 0, 0
+            # Return a lightweight copy for in-run matching (company is not loaded)
+            light = SimpleNamespace(id=job.id, role=job.role, embedding=job.embedding, company=None)
+            return 1, 0, light
+
+    return 0, 0, None

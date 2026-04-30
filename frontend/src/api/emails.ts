@@ -23,12 +23,23 @@ export interface CrawlLogResponse {
   error_message: string | null;
 }
 
+export interface ImapAccountCreate {
+  email_address: string;
+  imap_host: string;
+  imap_port?: number;
+  app_password: string;
+  initial_lookback_days?: number;
+}
+
 export const emailsApi = {
   listAccounts: () =>
     client.get<EmailAccountResponse[]>("/email-accounts").then((r) => r.data),
 
   getAuthUrl: () =>
     client.get<{ auth_url: string }>("/email-accounts/gmail/auth-url").then((r) => r.data),
+
+  addImapAccount: (data: ImapAccountCreate) =>
+    client.post<EmailAccountResponse>("/email-accounts/imap", data).then((r) => r.data),
 
   deleteAccount: (id: string) =>
     client.delete(`/email-accounts/${id}`).then((r) => r.data),

@@ -229,7 +229,113 @@ def _get_body(msg: email.message.Message) -> str:
 
 # ── Public API for fetching emails ────────────────────────────────────────────
 
-FetchedEmail = tuple[str, str, str, str]  # (uid, subject, body, date_str)
+FetchedEmail = tuple[str, str, str, str, str]  # (uid, subject, body, date_str, message_id)
+
+
+def _fetch_from_imap(
+    conn: imaplib.IMAP4_SSL,
+    since: datetime,
+    batch_size: int,
+) -> Iterator[FetchedEmail]:
+    """Core IMAP fetch logic shared by Gmail and generic IMAP."""
+    since_str = since.strftime("%d-%b-%Y")
+    _, data = conn.search(None, f"SINCE {since_str}")
+    uid_list: list[bytes] = data[0].split() if data[0] else []
+    log.info(f"Found {len(uid_list)} emails since {since_str}")
+
+    for i in range(0, len(uid_list), batch_size):
+        chunk = uid_list[i : i + batch_size]
+        uid_str = ",".join(u.decode() for u in chunk)
+        _, fetch_data = conn.fetch(uid_str, "(RFC822)")  # type: ignore[arg-type]
+
+        # Enumerate only tuple items (the non-tuple b')' separators are skipped).
+        # Preserving insertion order maps chunk[uid_idx] to the correct message.
+        uid_idx = 0
+        for item in fetch_data:
+            if not isinstance(item, tuple):
+                continue
+            uid = chunk[uid_idx].decode() if uid_idx < len(chunk) else "?"
+            uid_idx += 1
+            msg = email.message_from_bytes(item[1])
+            subject = _decode_header(msg.get("Subject", ""))
+            date_str = msg.get("Date", "")
+            message_id = msg.get("Message-ID", "").strip()
+            body = _get_body(msg)
+            yield uid, subject, body, date_str, message_id
+
+
+def _connect_imap_generic(
+    host: str,
+    port: int,
+    email_address: str,
+    app_password: str,
+) -> imaplib.IMAP4_SSL:
+    """Connect to a generic IMAP server using LOGIN authentication."""
+    conn = imaplib.IMAP4_SSL(host, port)
+    conn.login(email_address, app_password)
+    conn.select("INBOX")
+    return conn
+
+
+async def add_imap_account(
+    email_address: str,
+    imap_host: str,
+    imap_port: int,
+    app_password: str,
+    user_email: str,
+    db: AsyncSession,
+    initial_lookback_days: int = 90,
+) -> EmailAccount:
+    """Store a new generic IMAP account with an encrypted app password.
+
+    Validates the credentials by opening a test connection first.
+    """
+    import asyncio
+
+    def _test_connect() -> None:
+        conn = _connect_imap_generic(imap_host, imap_port, email_address, app_password)
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, _test_connect)
+    except (imaplib.IMAP4.error, OSError, Exception) as exc:
+        raise UnprocessableError(f"IMAP connection failed: {exc}") from exc
+
+    uid_result = await db.execute(select(User.id).where(User.email == user_email))
+    user_id = uid_result.scalar_one()
+
+    existing = await db.execute(
+        select(EmailAccount).where(
+            EmailAccount.user_id == user_id,
+            EmailAccount.email_address == email_address,
+            EmailAccount.provider == "imap_generic",
+        )
+    )
+    account = existing.scalar_one_or_none()
+
+    if account is None:
+        account = EmailAccount(
+            user_id=user_id,
+            email_address=email_address,
+            provider="imap_generic",
+            auth_type="app_password",
+            imap_host=imap_host,
+            imap_port=imap_port,
+            initial_lookback_days=initial_lookback_days,
+        )
+        db.add(account)
+
+    account.app_password_enc = encrypt_secret(app_password)
+    account.imap_host = imap_host
+    account.imap_port = imap_port
+    account.is_active = True
+
+    await db.commit()
+    await db.refresh(account)
+    return account
 
 
 def fetch_emails_since(
@@ -239,34 +345,26 @@ def fetch_emails_since(
 ) -> Iterator[FetchedEmail]:
     """Synchronous generator: yields (uid, subject, body, date_str) for each email.
 
-    Run this inside ``asyncio.get_event_loop().run_in_executor(None, ...)``
-    or use ``_fetch_in_thread`` below.
+    Dispatches to Gmail XOAUTH2 or generic IMAP LOGIN based on account.auth_type.
+    Run inside ``asyncio.get_event_loop().run_in_executor(None, ...)``.
     """
-    # Gmail IMAP SINCE filter uses DD-Mon-YYYY format
-    since_str = since.strftime("%d-%b-%Y")
-
-    access_token = _refresh_access_token(account)
-    conn = _connect_gmail_imap(account.email_address, access_token)
+    if account.auth_type == "oauth2":
+        access_token = _refresh_access_token(account)
+        conn = _connect_gmail_imap(account.email_address, access_token)
+    else:
+        # app_password / generic IMAP
+        if not account.imap_host or not account.app_password_enc:
+            raise UnprocessableError("IMAP host or app password not configured for this account")
+        app_password = decrypt_secret(account.app_password_enc)
+        conn = _connect_imap_generic(
+            account.imap_host,
+            account.imap_port or 993,
+            account.email_address,
+            app_password,
+        )
 
     try:
-        _, data = conn.search(None, f"SINCE {since_str}")
-        uid_list: list[bytes] = data[0].split() if data[0] else []
-        log.info(f"Found {len(uid_list)} emails since {since_str}")
-
-        for i in range(0, len(uid_list), batch_size):
-            chunk = uid_list[i : i + batch_size]
-            uid_str = ",".join(u.decode() for u in chunk)
-            _, fetch_data = conn.fetch(uid_str, "(RFC822)")  # type: ignore[arg-type]
-
-            for item in fetch_data:
-                if not isinstance(item, tuple):
-                    continue
-                uid = chunk[fetch_data.index(item) // 2].decode() if fetch_data.index(item) // 2 < len(chunk) else "?"
-                msg = email.message_from_bytes(item[1])
-                subject = _decode_header(msg.get("Subject", ""))
-                date_str = msg.get("Date", "")
-                body = _get_body(msg)
-                yield uid, subject, body, date_str
+        yield from _fetch_from_imap(conn, since, batch_size)
     finally:
         try:
             conn.logout()

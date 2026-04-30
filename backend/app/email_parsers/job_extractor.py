@@ -26,10 +26,12 @@ class EmailJobFields:
 # ── Subject line patterns ──────────────────────────────────────────────────────
 
 # "Software Engineer at Google"  /  "Your application to SWE @ Google"
+# NOTE: intentionally excludes dash connectors (–, —, -) — those are handled
+# exclusively by _CO_DASH_ROLE_RE below to avoid mis-parsing "Co – Role" subjects.
 _ROLE_AT_CO_RE = re.compile(
     r"(?:application (?:to|for)|applying (?:to|for)|position[:\s]+)?"
     r"(?P<role>[A-Z][A-Za-z ,/&()-]{2,60}?)"
-    r"\s+(?:at|@|with|–|-)\s+"
+    r"\s+(?:at|@|with)\s+"
     r"(?P<company>[A-Z][A-Za-z0-9 ,.'&()-]{1,60}?)(?:\s|$|,|:)",
 )
 

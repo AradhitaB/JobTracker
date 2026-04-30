@@ -18,6 +18,14 @@ class EmailAccountResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ImapAccountCreate(BaseModel):
+    email_address: str
+    imap_host: str
+    imap_port: int = 993
+    app_password: str
+    initial_lookback_days: int = 90
+
+
 class EmailAccountSettingsUpdate(BaseModel):
     initial_lookback_days: int | None = None
     is_active: bool | None = None

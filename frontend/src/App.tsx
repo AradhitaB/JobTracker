@@ -7,6 +7,7 @@ import { ContactsPage } from "./pages/ContactsPage";
 import { CompaniesPage } from "./pages/CompaniesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ImportPage } from "./pages/ImportPage";
+import { EmailPage } from "./pages/EmailPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 
 const queryClient = new QueryClient({
@@ -28,15 +29,7 @@ export default function App() {
             <Route path="/jobs" element={<JobsPage />} />
             <Route path="/contacts" element={<ContactsPage />} />
             <Route path="/companies" element={<CompaniesPage />} />
-            <Route
-              path="/email"
-              element={
-                <PlaceholderPage
-                  title="Email Crawling"
-                  description="Connect Gmail and auto-import job emails. Available in Phase 6."
-                />
-              }
-            />
+            <Route path="/email" element={<EmailPage />} />
             <Route path="/import" element={<ImportPage />} />
             <Route
               path="/settings"

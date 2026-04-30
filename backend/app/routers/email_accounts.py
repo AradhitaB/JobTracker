@@ -9,7 +9,7 @@ from app.core.exceptions import NotFoundError
 from app.dependencies import CurrentUser, DBSession
 from app.models.email_account import EmailAccount, EmailCrawlLog
 from app.models.user import User
-from app.schemas.email_account import EmailAccountResponse, EmailAccountSettingsUpdate, CrawlLogResponse
+from app.schemas.email_account import EmailAccountResponse, EmailAccountSettingsUpdate, CrawlLogResponse, ImapAccountCreate
 from app.services import email_service
 
 router = APIRouter(prefix="/email-accounts", tags=["email-accounts"])
@@ -46,6 +46,30 @@ async def gmail_callback(
     await email_service.exchange_gmail_code(code, current_user, db)
     frontend = settings.allowed_origins_list[0]
     return RedirectResponse(url=f"{frontend}/email?connected=1", status_code=302)
+
+
+# ── Generic IMAP account ─────────────────────────────────────────────────────
+
+@router.post("/imap", response_model=EmailAccountResponse, status_code=201)
+async def add_imap_account(
+    body: ImapAccountCreate,
+    current_user: CurrentUser,
+    db: DBSession,
+) -> EmailAccountResponse:
+    """Add a generic IMAP account (e.g. Outlook, custom mail server) using an app password.
+
+    The credentials are validated by opening a test IMAP connection before saving.
+    """
+    account = await email_service.add_imap_account(
+        email_address=body.email_address,
+        imap_host=body.imap_host,
+        imap_port=body.imap_port,
+        app_password=body.app_password,
+        user_email=current_user,
+        db=db,
+        initial_lookback_days=body.initial_lookback_days,
+    )
+    return EmailAccountResponse.model_validate(account)
 
 
 # ── Account settings & deletion ───────────────────────────────────────────────
